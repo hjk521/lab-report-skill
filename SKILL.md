@@ -69,7 +69,7 @@ from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
-REF  = r"<用户指定的批阅页基准文档>.docx"
+REF  = r"<用户指定的基准文档>.docx"
 PATH = r"<目标文档>.docx"
 shutil.copyfile(PATH, PATH.replace(".docx", "_加批阅页前备份.docx"))
 
@@ -97,7 +97,7 @@ d.save(PATH)
 
 先判断封面体系再决定是否动手。本节只适用于“深圳大学统一实验报告”模板：标题为“深 圳 大 学 实 验 报 告”，字段行 14 磅加粗靠制表位对齐，落款“教务处制”。封面若是“深圳大学考试答题纸”（副标题“(以论文、报告等形式考核专用)”，抬头为课程编号、课程名称、主讲教师、评分、学号、姓名等栏目组成的表格），则不需要也不会走本节：答题纸封面本身即官方格式，只在抬头空格里按实填写，禁止把它替换成实验报告封面或改动其版式。两类封面看标题段文字即可区分。
 
-以用户指定要“长得一样”的那份文档为版式来源；没有指定时，先在用户提供的材料中寻找已确认的封面模板，核实格式后再作为基准。先打印基准封面前 25 段的文本和 run（run 指段落内一段连续同格式文字）数，数清“从标题到教务处制”的段落范围再动手；改值前同样先打印目标段各 run 的文本，确认段号与 run 序号。
+以用户指定要“长得一样”的那份文档为版式来源；没有指定时，先从用户提供的材料中寻找已确认的封面模板，核实后再作为基准。先打印基准封面前 25 段的文本和 run（run 指段落内一段连续同格式文字）数，数清“从标题到教务处制”的段落范围再动手；改值前同样先打印目标段各 run 的文本，确认段号与 run 序号。
 
 ```python
 import copy, shutil
@@ -123,6 +123,50 @@ ps[17].runs[1].text = " <实验开始日期> 至 <实验结束日期> "     # �
 ps[19].runs[2].text = "      <提交日期>       "          # 提交时间
 tgt.save(DST)
 ```
+
+版式基准优先取“同课程最近一份已提交通过的实验报告”。课程发放的 .doc/.docx 模板自带封面可能是与验收标准不同的简化版（如标题“深圳大学实验报告”无字间空格、字段名无空格、无制表位），与已通过报告不一致时一律以已通过报告为准，整块替换，不要在简版封面上微调。
+
+克隆前必须完成两项随迁检查（目标文档若是 .doc 转换来的 docx，几乎必然踩中）：
+
+1) 样式随迁。封面段落引用 `w:pStyle`（如 WPS 体系样式 id "31"，名“Baseline Normal”），样式定义存放在源文档的 styles.xml，不随段落 deepcopy 走。目标样式表缺该样式时，渲染器对未定义样式引用的处理会把段落直接格式一并丢掉，表现为标题不居中、字段行缩进消失、行距塌陷、制表位失效，而 XML 本身完全正确，极具迷惑性。克隆前把源样式表中目标缺失的全部样式补入目标，同 id 冲突的保留目标原定义，并剥离补入样式的 `w:default` 标记：
+
+```python
+import copy
+from docx import Document
+from docx.oxml.ns import qn
+
+src = Document(SRC); dst = Document(DST)
+src_ids = {s.get(qn("w:styleId")) for s in src.styles.element.findall(qn("w:style"))}
+dst_ids = {s.get(qn("w:styleId")) for s in dst.styles.element.findall(qn("w:style"))}
+for s in src.styles.element.findall(qn("w:style")):
+    sid = s.get(qn("w:styleId"))
+    if sid in src_ids - dst_ids:
+        s2 = copy.deepcopy(s)
+        if s2.get(qn("w:default")):
+            del s2.attrib[qn("w:default")]
+        dst.styles.element.append(s2)
+dst.save(DST)
+```
+
+2) 兼容模式对齐。compatibilityMode（Word 兼容模式）为 11/14 的文档（.doc 转换产物常见）与 15 在行距计算、东亚排版规则上不同。把源文档 settings.xml 的 `w:compat` 块移植到目标文档，保证两份文档用同一套排版规则：
+
+```python
+import re, zipfile
+compat = re.search(r"<w:compat.*?</w:compat>",
+                   zipfile.ZipFile(SRC).read("word/settings.xml").decode("utf-8"), re.S).group(0)
+zin = zipfile.ZipFile(DST)
+items = [(i, zin.read(i.filename)) for i in zin.infolist()]; zin.close()
+with zipfile.ZipFile(DST, "w", zipfile.ZIP_DEFLATED) as zout:
+    for info, data in items:
+        if info.filename == "word/settings.xml":
+            s = data.decode("utf-8")
+            s = re.sub(r"<w:compat.*?</w:compat>", compat, s, flags=re.S) if "<w:compat" in s \
+                else s.replace("</w:settings>", compat + "</w:settings>")
+            data = s.encode("utf-8")
+        zout.writestr(info.filename, data)
+```
+
+另记：源封面末段（“教务处制”段）若自带内嵌 sectPr（封面节结束标记），克隆后分节自动完成，不要再插分节段——那会造出只含一个空段的孤儿节，多出一页近空白页；只需检查该 sectPr 里的 headerReference/footerReference 是否指向源文档，有则删除。
 
 要点与已踩过的陷阱：
 
@@ -150,7 +194,7 @@ for page in doc:
                       round(span["bbox"][2],1), span["text"][:20])
 ```
 
-核对项：封面标题与各字段行的纵坐标和左端横坐标与基准一致；下划线右端必须比 span 级 x1（行尾空格计入 span 边界框、却被行边界框裁掉，比 line 级会漏看空格长短）；总页数、每页首行、批阅表独占末页且无空白页。
+核对项：封面标题与各字段行的纵坐标和左端横坐标与基准一致；下划线右端必须比 span 级 x1（行尾空格计入 span 边界框、却被行边界框裁掉，比 line 级会漏看空格长短）；总页数、每页首行、批阅表独占末页且无空白页。比对基准必须是克隆源文档（封面替换时的版式来源）渲染出的封面——不要拿目标文档的旧封面或课程模板自带的简版封面当基准，两者可能本来就是不同版式，逐行对不上会误导排查方向。
 
 ## 交付前检查
 
