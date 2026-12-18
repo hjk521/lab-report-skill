@@ -1,0 +1,4 @@
+interface:
+  display_name: "实验报告助手"
+  short_description: "按课程模板和评分要求整理跨学科实验报告，核对数据、图表与提交材料"
+  default_prompt: "请用 $lab-report 根据本次指导书、评分标准和现有材料完成实验报告，缺少实测证据时给我最简补充步骤。"
